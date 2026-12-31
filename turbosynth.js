@@ -26,14 +26,53 @@
     WaveSynth_SetVolume,
     WaveSynth_RenderFloat,
     WaveSynth_Reset,
-    WaveSynth_Destroy;
+    WaveSynth_Destroy,
+    WASMInterface_Parse;
+  let jwArray;
+  let blk_array_obj = {};
+  let arg_array_obj = {};
+  const blk_array =
+    Scratch.BlockType[Scratch.extensions.isNitroBolt ? "OBJECT" : "REPORTER"];
+  const arg_array =
+    Scratch.ArgumentType[Scratch.extensions.isNitroBolt ? "OBJECT" : "STRING"];
   let loaded = { TurboSynthWASM: null, JZZip: null, AudioPlayer: null };
   let eawpatsZip;
+  let waiter = () => {
+    return new Promise((resolve) => {
+      midiQueueWakeup = () => {
+        midiQueueWaiter = waiter();
+        resolve();
+      };
+    });
+  };
+  let midiQueueWakeup;
+  let midiQueueWaiter = waiter();
 
   let synth = {};
 
   const argSlider =
     Scratch.ArgumentType[Scratch.extensions.isNitroBolt ? "SLIDER" : "NUMBER"];
+
+  let midiQueue = [];
+
+  if (Scratch.extensions.isPenguinMod && !Scratch.vm.jwArray)
+    Scratch.vm.extensionManager.loadExtensionIdSync("jwArray");
+  if (Scratch.vm.jwArray) {
+    jwArray = Scratch.vm.jwArray;
+    blk_array_obj = jwArray.Block;
+    arg_array_obj = jwArray.Argument;
+  }
+
+  const from_array = Scratch.extensions.isNitroBolt
+    ? (x) => x
+    : Scratch.extensions.isPenguinMod && jwArray
+      ? (x) => new jwArray.Type(x)
+      : (x) => JSON.stringify(x);
+  const to_array = Scratch.extensions.isNitroBolt
+    ? (x) => x
+    : Scratch.extensions.isPenguinMod && jwArray
+      ? (x) => jwArray.Type.toArray(x).array
+      : (x) => JSON.parse(x);
 
   /* DO NOT REMOVE THE COMMENT BELOW!!! */
   /* EMBED TURBOSYNTHWASM.JS HERE */
@@ -42,7 +81,7 @@
     loaded.TurboSynthWASM = TurboSynthWASM; // eslint-disable-line
   } else {
     loaded.TurboSynthWASM = await Scratch.external.evalAndReturn(
-      "https://raw.githubusercontent.com/pyrite-dev/pmidi/9d43e38e479d9204b3f12df1203a63e2cfdf9ac2/web/turbosynthwasm.js",
+      "https://raw.githubusercontent.com/pyrite-dev/pmidi/d5157f7aa548bdb2f93ed83db0721723f6c7783e/web/turbosynthwasm.js",
       "TurboSynthWASM"
     );
   }
@@ -99,6 +138,22 @@
   ]);
   WaveSynth_Reset = Module.cwrap("WaveSynth_Reset", null, ["number"]);
   WaveSynth_Destroy = Module.cwrap("WaveSynth_Destroy", null, ["number"]);
+  WASMInterface_Parse = Module.cwrap("WASMInterface_Parse", null, [
+    "number",
+    "number",
+  ]);
+
+  Module.__callbacks = {};
+  let callback_id = 0;
+  let registeredMidi = false;
+  function registerMidi(fn) {
+    let id = callback_id;
+
+    Module.__callbacks[id] = fn;
+    callback_id++;
+
+    return id;
+  }
 
   /* DO NOT REMOVE THE COMMENT BELOW!!! */
   /* EMBED JSZIP.MIN.JS HERE */
@@ -119,7 +174,7 @@
     loaded.AudioPlayer = AudioPlayer; // eslint-disable-line
   } else {
     loaded.AudioPlayer = await Scratch.external.evalAndReturn(
-      "https://raw.githubusercontent.com/pyrite-dev/pmidi/9d43e38e479d9204b3f12df1203a63e2cfdf9ac2/web/audioplayer.js",
+      "https://raw.githubusercontent.com/pyrite-dev/pmidi/d5157f7aa548bdb2f93ed83db0721723f6c7783e/web/audioplayer.js",
       "AudioPlayer"
     );
   }
@@ -129,7 +184,7 @@
 
   if (!embedded) {
     eawpatsZip = await Scratch.external.dataURL(
-      "https://raw.githubusercontent.com/pyrite-dev/pmidi/9d43e38e479d9204b3f12df1203a63e2cfdf9ac2/web/eawpats.zip"
+      "https://raw.githubusercontent.com/pyrite-dev/pmidi/d5157f7aa548bdb2f93ed83db0721723f6c7783e/web/eawpats.zip"
     );
   }
 
@@ -739,6 +794,40 @@
               },
             },
           },
+          {
+            blockType: "label",
+            text: Scratch.translate("MIDI"),
+          },
+          {
+            opcode: "midiDeviceStart",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate("start accepting MIDI device"),
+          },
+          {
+            opcode: "midiDeviceRead",
+            blockType: blk_array,
+            ...blk_array_obj,
+            disableMonitor: true,
+            text: Scratch.translate("read MIDI device events"),
+          },
+          {
+            opcode: "process",
+            blockType: Scratch.BlockType.COMMAND,
+            text: Scratch.translate(
+              "process events [EVENTS] on synthesizer [SYNTH]"
+            ),
+            arguments: {
+              EVENTS: {
+                type: arg_array,
+                defaultValue: from_array([]),
+                ...arg_array_obj,
+              },
+              SYNTH: {
+                type: Scratch.ArgumentType.STRING,
+                defaultValue: "",
+              },
+            },
+          },
         ],
       };
     }
@@ -748,6 +837,11 @@
       for (let i in synth) {
         p.push(this.destroySynth({ SYNTH: i }));
       }
+      p.push(
+        navigator.locks.request("turboSynthMidi", (lock) => {
+          midiQueue = [];
+        })
+      );
       return Promise.all(p);
     }
 
@@ -1068,6 +1162,76 @@
       return synth[args.SYNTH].promise.then(() => {
         WaveSynth_NoteOffAll(synth[args.SYNTH].synth, args.CHANNEL);
       });
+    }
+
+    midiDeviceStart() {
+      return (async () => {
+        await navigator.locks.request("turboSynthMidi", (lock) => {
+          midiQueue = [];
+        });
+        if (registeredMidi) return;
+        registeredMidi = true;
+
+        await navigator.requestMIDIAccess().then((midi) => {
+          for (const entry of midi.inputs) {
+            let midiData = Module._malloc(128);
+            const id = registerMidi(async (ev) => {
+              await navigator.locks.request("turboSynthMidi", (lock) => {
+                let arr = [];
+                if (ev.type == "note") {
+                  arr = ["note", ev.channel, ev.key, (ev.velocity / 128) * 100];
+                } else if (ev.type == "programChange") {
+                  arr = ["programChange", ev.channel, ev.program];
+                }
+
+                if (arr.length > 0) {
+                  midiQueue.push(arr);
+                  midiQueueWakeup();
+                }
+              });
+            });
+
+            entry[1].onmidimessage = (msg) => {
+              Module.HEAPU8.set(msg.data, midiData);
+              WASMInterface_Parse(id, midiData);
+            };
+          }
+        });
+      })();
+    }
+
+    midiDeviceRead() {
+      let arr = [];
+
+      return (async () => {
+        while (arr.length == 0) {
+          if (midiQueue.length == 0) await midiQueueWaiter;
+          await navigator.locks.request("turboSynthMidi", (lock) => {
+            if (midiQueue.length > 0) {
+              arr = midiQueue;
+              midiQueue = [];
+            }
+          });
+        }
+
+        return from_array(arr);
+      })();
+    }
+
+    process(args) {
+      if (!synth[args.SYNTH]) return;
+      let arr = to_array(args.EVENTS);
+      let s = synth[args.SYNTH].synth;
+
+      for (let i of arr) {
+        if (Scratch.extensions.isPenguinMod && jwArray)
+          i = to_array(i); /* HACK */
+        if (i[0] == "note") {
+          WaveSynth_Note(s, i[1], i[2], twVelToMidiVel(i[3]));
+        } else if (i[0] == "programChange") {
+          WaveSynth_SetProgram(s, i[1], i[2], 0);
+        }
+      }
     }
   }
 

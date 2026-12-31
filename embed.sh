@@ -10,6 +10,7 @@ while read a; do
 		cat ../pmidi/web/audioplayer.js
 	elif echo "$a" | grep 'EMBED EAWPATS.ZIP HERE' >/dev/null; then
 		echo "eawpatsZip = \"data:application/zip;base64,`base64 -w0 ../pmidi/web/eawpats.zip`\""
+#	echo "eawpatsZip = \"data:application/zip;base64,`base64 -w0 ../pmidi/web/florestan.zip`\""
 	else
 		echo "$a"
 	fi
