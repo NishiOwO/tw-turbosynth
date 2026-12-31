@@ -32,9 +32,9 @@
   let blk_array_obj = {};
   let arg_array_obj = {};
   const blk_array =
-    Scratch.BlockType[Scratch.extensions.isNitroBolt ? "OBJECT" : "REPORTER"];
+    Scratch.BlockType[Scratch.extensions.isNitroBolt ? "ARRAY" : "REPORTER"];
   const arg_array =
-    Scratch.ArgumentType[Scratch.extensions.isNitroBolt ? "OBJECT" : "STRING"];
+    Scratch.ArgumentType[Scratch.extensions.isNitroBolt ? "ARRAY" : "STRING"];
   let loaded = { TurboSynthWASM: null, JZZip: null, AudioPlayer: null };
   let eawpatsZip;
   let waiter = () => {
